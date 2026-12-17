@@ -508,7 +508,7 @@ mod netlink {
                     libc::ESRCH,
                 )
                 .map(drop),
-                (Op::Add, Step::Rule(rule)) => {
+                (Op::Add, Step::Rule(rule)) => without_ipv6_is_done(rule.family, {
                     let priority = match rule.priority {
                         RulePriority::Fixed(priority) => Some(priority),
                         RulePriority::FromTable => dump_version(&self.handle, rule.family)
@@ -525,12 +525,15 @@ mod netlink {
                     let mut request = self.handle.rule().add();
                     *request.message_mut() = message;
                     request.execute().await.map_err(nl_error)
-                }
-                (Op::Delete, Step::Rule(rule)) => gone_is_done(
-                    self.handle.rule().del(rule_selector(rule)).execute().await,
-                    libc::ENOENT,
-                )
-                .map(drop),
+                }),
+                (Op::Delete, Step::Rule(rule)) => without_ipv6_is_done(
+                    rule.family,
+                    gone_is_done(
+                        self.handle.rule().del(rule_selector(rule)).execute().await,
+                        libc::ENOENT,
+                    )
+                    .map(drop),
+                ),
                 (op, Step::Dns { ifname, servers }) => dns(op, ifname, servers).await,
                 (Op::Add, Step::RpFilter { ifname }) => {
                     rp_filter(ifname);
@@ -551,6 +554,19 @@ mod netlink {
             Ok(()) => Ok(true),
             Err(err) if err.raw_os_error() == Some(gone) => Ok(false),
             Err(err) => Err(err),
+        }
+    }
+
+    /// A kernel without IPv6 refuses IPv6 rules with EAFNOSUPPORT. It carries no IPv6 traffic,
+    /// so there is nothing for them to route or block, and nothing left over to sweep.
+    fn no_ipv6(family: Family, err: &io::Error) -> bool {
+        family == Family::V6 && err.raw_os_error() == Some(libc::EAFNOSUPPORT)
+    }
+
+    fn without_ipv6_is_done(family: Family, result: io::Result<()>) -> io::Result<()> {
+        match result {
+            Err(err) if no_ipv6(family, &err) => Ok(()),
+            other => other,
         }
     }
 
@@ -583,7 +599,11 @@ mod netlink {
         async fn list(&mut self) -> io::Result<Vec<(u32, RuleMessage)>> {
             let mut listed = Vec::new();
             for family in [Family::V4, Family::V6] {
-                let dumped = dump_version(self.0, family).await?;
+                let dumped = match dump_version(self.0, family).await {
+                    Ok(dumped) => dumped,
+                    Err(err) if no_ipv6(family, &err) => Vec::new(),
+                    Err(err) => return Err(err),
+                };
                 listed.extend(
                     dumped
                         .into_iter()
