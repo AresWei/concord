@@ -214,6 +214,11 @@ jobs:
       - name: Check binary size
         run: cargo run --locked -p xtask -- check-size target/release/concord "$CORE_MAX_BYTES"
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: concord-linux-x86_64
+          path: target/release/concord
+
       - name: Check that no tracked file changed
         run: git diff --exit-code -- . ':!assets/ca-certificates.crt'
 
